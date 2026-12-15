@@ -6,7 +6,15 @@ This should be useful for those that want to pull their data and organize it in 
 
 This is an unofficial tool, not affiliated with Paizo. It is meant for downloading **your own** account's data.
 
-## Requirements
+## Download (Windows)
+Download `pfsgames-windows-x64.zip` from the [Releases page](https://github.com/wells1632/pfsgames/releases), unzip it, and double-click `pfsgames.exe`.
+
+- **Tested on Windows 11 only.**
+- **The program is not code-signed.** Windows SmartScreen may say "Windows protected your PC" or "unrecognized app". Choose **More info**, then **Run anyway**. Managed computers (for example at a school or company) may block it altogether.
+- To check that the download is intact, compare the SHA-256 hash of the zip with the `.sha256` file on the release page: `Get-FileHash pfsgames-windows-x64.zip`.
+- The full source is in this repository, so you can read it or build it yourself (see below).
+
+## Requirements (to build it yourself)
 - A current stable [Rust toolchain](https://rustup.rs) (the project uses Rust edition 2024, so 1.85 or newer; developed on 1.99).
 - Windows is the main target. The text mode should work elsewhere, but only Windows is tested.
 
