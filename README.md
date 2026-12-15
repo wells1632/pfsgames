@@ -73,7 +73,7 @@ Source layout (`src/`):
 - `job.rs` — one full run, shared by both modes
 - `tui.rs` / `gui.rs` — the text mode and the window
 
-The older separate programs are still in `cli/` and `win/` for reference and can be removed once the merged one is trusted.
+The older separate programs (`cli/` and `win/`) were removed after being merged; they remain in the git history, for example at the v0.2.0 tag.
 
 ## Updates
 - Merged the command-line and Windows versions into a single program with a GUI mode and a text mode.

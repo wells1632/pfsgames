@@ -1,6 +1,4 @@
 /target
-/cli/target
-/win/target
 
 # Output and debug files hold real account data: never commit them
 sessions.csv
