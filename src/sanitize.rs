@@ -586,6 +586,22 @@ impl Sanitizer {
                 }
             }
         }
+        // "Oct 3, 2017" / "Mar 15, 2017": older dates, no weekday
+        if i + 3 < c.len() && c[i + 3] == ' ' && c[i..i + 3].iter().all(|x| x.is_ascii_alphabetic())
+        {
+            for len in [12usize, 11] {
+                if i + len > c.len() || c.get(i + len).is_some_and(|x| x.is_alphanumeric()) {
+                    continue;
+                }
+                let cand: String = c[i..i + len].iter().collect();
+                let parsed = NaiveDate::parse_from_str(&cand, "%b %e, %Y")
+                    .or_else(|_| NaiveDate::parse_from_str(&cand, "%b %d, %Y"));
+                if let Ok(d) = parsed {
+                    let moved = d - Duration::days(self.shift_days);
+                    return Some((moved.format("%b %-d, %Y").to_string(), len));
+                }
+            }
+        }
         // "2026-10-03"
         if i + 10 <= c.len() && c[i].is_ascii_digit() {
             if c.get(i + 10).is_some_and(|x| x.is_ascii_digit()) {
@@ -921,6 +937,27 @@ mod tests {
             "<td>Edit</td>",
         ] {
             assert!(out.contains(keep), "lost {keep}: {out}");
+        }
+    }
+
+    #[test]
+    fn dates_without_a_weekday_move_too() {
+        let mut s = san();
+        let out = clean(&mut s, "<td>Oct 3, 2017</td><td>Mar 15, 2017</td>");
+        assert!(
+            !out.contains("Oct 3, 2017") && !out.contains("Mar 15, 2017"),
+            "{out}"
+        );
+        let cells: Vec<&str> = out
+            .split("</td>")
+            .filter_map(|x| x.strip_prefix("<td>"))
+            .collect();
+        assert_eq!(cells.len(), 2, "{out}");
+        for c in cells {
+            assert!(
+                chrono::NaiveDate::parse_from_str(c, "%b %e, %Y").is_ok(),
+                "not a date: {c}"
+            );
         }
     }
 

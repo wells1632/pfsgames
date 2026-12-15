@@ -28,9 +28,17 @@ pub fn parse_date(date_str: &str, today: NaiveDate) -> Option<NaiveDate> {
 
     // "Sat, Oct 3, 2026" (single-digit day), "Sat, Mar 15, 2025" (two-digit
     // day), the older "15-Mar-25", and ISO "2025-03-15".
-    ["%a, %b %e, %Y", "%a, %b %d, %Y", "%d-%b-%y", "%Y-%m-%d"]
-        .iter()
-        .find_map(|fmt| NaiveDate::parse_from_str(trimmed, fmt).ok())
+    [
+        "%a, %b %e, %Y",
+        "%a, %b %d, %Y",
+        "%b %e, %Y", // older sessions: no weekday, e.g. "Oct 3, 2017"
+        "%b %d, %Y",
+        "%B %e, %Y",
+        "%d-%b-%y",
+        "%Y-%m-%d",
+    ]
+    .iter()
+    .find_map(|fmt| NaiveDate::parse_from_str(trimmed, fmt).ok())
 }
 
 /// ISO `yyyy-mm-dd`, or the original text (trimmed) if it isn't a date.
@@ -68,6 +76,13 @@ mod tests {
     #[test]
     fn test_long_date_single_digit() {
         assert_eq!(normalize_date("Sat, Oct 3, 2026", today()), "2026-10-03");
+    }
+
+    #[test]
+    fn test_date_without_weekday_is_converted() {
+        assert_eq!(normalize_date("Oct 3, 2017", today()), "2017-10-03");
+        assert_eq!(normalize_date("Mar 15, 2017", today()), "2017-03-15");
+        assert_eq!(normalize_date("October 3, 2017", today()), "2017-10-03");
     }
 
     #[test]

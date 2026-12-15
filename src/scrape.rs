@@ -148,13 +148,6 @@ pub fn run(
     log(format!("Sessions URL: {}", sessions_url));
 
     // ---- Step 4: collect all rows across all pages ----
-    let results_selector = Selector::parse("div#results").unwrap();
-    let table_selector = Selector::parse("table").unwrap();
-    let row_selector = Selector::parse("tr").unwrap();
-    let cell_selector = Selector::parse("td, th").unwrap();
-    let expansion_selector = Selector::parse("a.expansion").unwrap();
-    let link_selector = Selector::parse("a").unwrap();
-
     let mut all_rows: Vec<Vec<String>> = Vec::new();
     let today = chrono::Local::now().date_naive();
     let mut seen_urls: HashSet<String> = HashSet::new();
@@ -171,89 +164,27 @@ pub fn run(
         snap(&mut snaps, &format!("sessions_p{}", page), &body, log);
         requests += 1;
 
-        let document = Html::parse_document(&body);
-
-        let results_div = match document.select(&results_selector).next() {
-            Some(div) => div,
-            None => {
+        let parsed = match parse_sessions_page(&body, today) {
+            Ok(p) => p,
+            Err(PageError::NoResults) => {
                 log(format!("No div#results found on page {}. Stopping.", page));
                 let _ = std::fs::write(format!("debug_page_{}.html", page), &body);
                 break;
             }
-        };
-
-        let mut tables = results_div.select(&table_selector);
-        tables.next(); // skip the pagination table
-        let data_table = match tables.next() {
-            Some(t) => t,
-            None => {
+            Err(PageError::NoDataTable) => {
                 log(format!("No data table found on page {}. Stopping.", page));
                 break;
             }
         };
 
-        let mut page_rows = 0;
-        for row in data_table.select(&row_selector) {
-            if row.select(&expansion_selector).next().is_some() {
-                continue;
-            }
+        log(format!(
+            "Page {}: {} rows collected.",
+            page,
+            parsed.rows.len()
+        ));
+        all_rows.extend(parsed.rows);
 
-            let cells: Vec<String> = row
-                .select(&cell_selector)
-                .map(|cell| {
-                    cell.text()
-                        .collect::<String>()
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect();
-
-            if cells.iter().all(|c| c.trim().is_empty()) {
-                continue;
-            }
-            if cells.first().map(|c| c.trim() == "Date").unwrap_or(false) {
-                continue;
-            }
-
-            // Drop trailing "Edit" cells
-            let cells: Vec<String> = cells
-                .into_iter()
-                .rev()
-                .skip_while(|c| c.trim() == "Edit")
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-
-            let cells: Vec<String> = cells
-                .into_iter()
-                .enumerate()
-                .map(|(i, val)| {
-                    if i == 0 {
-                        normalize_date(&val, today)
-                    } else {
-                        val
-                    }
-                })
-                .collect();
-
-            all_rows.push(cells);
-            page_rows += 1;
-        }
-
-        log(format!("Page {}: {} rows collected.", page, page_rows));
-
-        let next_href = results_div.select(&link_selector).find_map(|a| {
-            let text = a.text().collect::<String>().to_lowercase();
-            if text.contains("next") {
-                a.value().attr("href").map(absolute_url)
-            } else {
-                None
-            }
-        });
-
-        match next_href {
+        match parsed.next_href {
             Some(url) => {
                 // Guard against a "next" link that loops back, or never ends.
                 if !seen_urls.insert(url.clone()) {
@@ -279,7 +210,6 @@ pub fn run(
             }
         }
     }
-
     // ---- Step 4b: replace bare player numbers (GM rows) with full character IDs ----
     fill_in_player_ids(&mut all_rows, &characters);
 
@@ -290,6 +220,92 @@ pub fn run(
     })
 }
 
+/// Why a sessions page could not be read.
+#[derive(Debug, PartialEq)]
+pub enum PageError {
+    /// There is no `div#results` on the page.
+    NoResults,
+    /// The results area has no data table.
+    NoDataTable,
+}
+
+/// What one page of the Sessions tab contains.
+#[derive(Debug)]
+pub struct SessionsPage {
+    pub rows: Vec<Vec<String>>,
+    /// Address of the "next" page, if the page has such a link.
+    pub next_href: Option<String>,
+}
+
+/// Read one page of the Sessions tab (pure: no network, no files).
+pub fn parse_sessions_page(
+    html: &str,
+    today: chrono::NaiveDate,
+) -> Result<SessionsPage, PageError> {
+    let results_selector = Selector::parse("div#results").unwrap();
+    let table_selector = Selector::parse("table").unwrap();
+    let row_selector = Selector::parse("tr").unwrap();
+    let cell_selector = Selector::parse("td, th").unwrap();
+    let expansion_selector = Selector::parse("a.expansion").unwrap();
+    let link_selector = Selector::parse("a").unwrap();
+
+    let document = Html::parse_document(html);
+    let results_div = document
+        .select(&results_selector)
+        .next()
+        .ok_or(PageError::NoResults)?;
+
+    let mut tables = results_div.select(&table_selector);
+    tables.next(); // skip the pagination table
+    let data_table = tables.next().ok_or(PageError::NoDataTable)?;
+
+    let mut rows = Vec::new();
+    for row in data_table.select(&row_selector) {
+        if row.select(&expansion_selector).next().is_some() {
+            continue;
+        }
+
+        let cells: Vec<String> = row
+            .select(&cell_selector)
+            .map(|cell| {
+                cell.text()
+                    .collect::<String>()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+
+        if cells.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        if cells.first().map(|c| c.trim() == "Date").unwrap_or(false) {
+            continue;
+        }
+
+        // Drop trailing "Edit" cells
+        let mut cells = cells;
+        while cells.last().is_some_and(|c| c.trim() == "Edit") {
+            cells.pop();
+        }
+
+        if let Some(first) = cells.first_mut() {
+            *first = normalize_date(first, today);
+        }
+        rows.push(cells);
+    }
+
+    let next_href = results_div.select(&link_selector).find_map(|a| {
+        let text = a.text().collect::<String>().to_lowercase();
+        if text.contains("next") {
+            a.value().attr("href").map(absolute_url)
+        } else {
+            None
+        }
+    });
+
+    Ok(SessionsPage { rows, next_href })
+}
 /// Turn a site-relative link ("/foo") into a full URL; leave full URLs alone.
 fn absolute_url(href: &str) -> String {
     if href.starts_with("http://") || href.starts_with("https://") {
@@ -684,5 +700,57 @@ mod tests {
         assert_eq!(rows[1][PLAYER_COL], "111111-2");
         assert_eq!(rows[2][PLAYER_COL], "222222");
         assert_eq!(rows[3], vec!["only".to_string(); 3]);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    const FIRST: &str = include_str!("../tests/fixtures/sessions_first_page.html");
+    const LAST: &str = include_str!("../tests/fixtures/sessions_last_page.html");
+
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap()
+    }
+
+    #[test]
+    fn a_real_middle_page_gives_full_rows_and_a_next_link() {
+        let page = parse_sessions_page(FIRST, today()).unwrap();
+        assert_eq!(page.rows.len(), 50);
+        assert!(page.next_href.is_some());
+        for row in &page.rows {
+            // The 13th (Edit) cell is dropped, leaving exactly the 12 headers.
+            assert_eq!(row.len(), HEADERS.len(), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_real_last_page_has_no_next_link() {
+        let page = parse_sessions_page(LAST, today()).unwrap();
+        assert_eq!(page.rows.len(), 11);
+        assert!(page.next_href.is_none(), "{:?}", page.next_href);
+        assert!(page.rows.iter().all(|r| r.len() == HEADERS.len()));
+    }
+
+    #[test]
+    fn rows_without_a_date_are_kept() {
+        // Some sessions (shown with a points label instead of a date) have an
+        // empty date cell; they must not be dropped or shifted.
+        let page = parse_sessions_page(LAST, today()).unwrap();
+        let blank = page.rows.iter().filter(|r| r[0].is_empty()).count();
+        assert_eq!(blank, 3);
+    }
+
+    #[test]
+    fn pages_without_results_are_reported() {
+        assert_eq!(
+            parse_sessions_page("<html><body>hi</body></html>", today()).unwrap_err(),
+            PageError::NoResults
+        );
+        assert_eq!(
+            parse_sessions_page(r#"<div id="results"><table></table></div>"#, today()).unwrap_err(),
+            PageError::NoDataTable
+        );
     }
 }
