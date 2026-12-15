@@ -27,6 +27,11 @@ use std::path::PathBuf;
 /// line. A text node that matches one of these exactly is left alone.
 const CHROME_TEXT: &str = include_str!("chrome_text.txt");
 
+/// Words that appear in the site's own link addresses (path segments, query
+/// names). Any other word in a link is treated as possibly personal (a player
+/// name, a scenario title) and replaced.
+const URL_WORDS: &str = include_str!("chrome_url_words.txt");
+
 /// Words that are kept even inside data: the vocabulary the scraper depends on.
 const KEEP_WORDS: &[&str] = &[
     // table headers and labels
@@ -126,7 +131,7 @@ const KEEP_WORDS: &[&str] = &[
 enum Mode {
     /// Free text: unknown words are replaced.
     Text,
-    /// Links and form targets: words kept, opaque tokens and long numbers replaced.
+    /// Links and form targets: only known site words kept; everything else replaced.
     Url,
     /// Class names, ids: words kept, only long numbers replaced.
     Plain,
@@ -135,6 +140,7 @@ enum Mode {
 pub struct Sanitizer {
     chrome: HashSet<String>,
     keep: HashSet<&'static str>,
+    url_words: HashSet<String>,
     words: HashMap<String, usize>,
     tokens: HashMap<String, usize>,
     emails: HashMap<String, usize>,
@@ -166,6 +172,10 @@ impl Sanitizer {
         Self {
             chrome: CHROME_TEXT.lines().map(collapse).collect(),
             keep: KEEP_WORDS.iter().copied().collect(),
+            url_words: URL_WORDS
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .collect(),
             words: HashMap::new(),
             tokens: HashMap::new(),
             emails: HashMap::new(),
@@ -408,12 +418,15 @@ impl Sanitizer {
             "disabled",
             "selected",
         ];
-        const PLAIN: &[&str] = &["class", "id", "name", "for"];
+        const PLAIN: &[&str] = &["class"];
         const URL: &[&str] = &[
             "href",
             "src",
             "action",
             "formaction",
+            "id",
+            "name",
+            "for",
             "background",
             "cite",
             "data",
@@ -514,7 +527,9 @@ impl Sanitizer {
             let n = next_index(&mut self.tokens, &lower);
             return format!("tok{n}");
         }
-        if mode != Mode::Text || self.keep.contains(lower.as_str()) {
+        let known = self.keep.contains(lower.as_str())
+            || (mode == Mode::Url && self.url_words.contains(&lower));
+        if mode == Mode::Plain || known {
             return run.to_string();
         }
 
@@ -769,6 +784,23 @@ mod tests {
         # 263598-1 PFS(2ed) <a href="/c/1">Zelda Quill</a> Dark Archive: 26 Fame: 26 Edit Show Sessions
         # 263598-2 SFS2 <a href="/c/2">Mox Finch</a> Fame: 3 Edit Show Sessions
         </div></body></html>"#;
+
+    #[test]
+    fn people_and_titles_in_links_are_scrambled_but_site_paths_survive() {
+        let mut s = san();
+        let out = clean(
+            &mut s,
+            r#"<a href="/organizedplay/myAccount/sessions?player=AlexExample&scenario=TheLostFalcons">x</a>"#,
+        );
+        assert!(
+            !out.contains("AlexExample") && !out.contains("LostFalcons"),
+            "{out}"
+        );
+        assert!(
+            out.contains("organizedplay/myAccount/sessions?player="),
+            "{out}"
+        );
+    }
 
     #[test]
     fn names_and_ids_are_scrambled_but_the_scraper_still_works() {
