@@ -36,8 +36,8 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct CharacterInfo {
-    /// e.g. "263598-1"
-    pub id: String,
+    /// e.g. "111111-1"
+    pub number: String,
     /// e.g. "PFS(1ed)", "PFS(2ed)", "SFS", "SFS2"
     pub game_version: String,
     pub name: String,
@@ -249,6 +249,9 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
         }
     }
 
+    // ---- Step 4b: replace bare player numbers (GM rows) with full character IDs ----
+    fill_in_player_ids(&mut all_rows, &characters);
+
     Ok(Outcome {
         rows: all_rows,
         characters,
@@ -292,109 +295,279 @@ fn find_sessions_url(html: &str) -> Option<String> {
     })
 }
 
-/// Parse the character blocks out of the My Organized Play summary page.
+/// Parse the character entries out of the My Organized Play summary page.
 ///
-/// Each block's text looks roughly like:
-///
-/// ```text
-///   # 263598-1
-///    PFS(1ed)
-///   <a ...>Bobby Coltrane</a>
-///   Dark Archive:  26
-///   Fame: 26
-/// ```
-///
-/// We scan elements whose combined text starts with "# <digits>-<n>", skip
-/// containers that wrap several characters, and pull the fields out of the
-/// narrowest element that holds exactly one.
+/// Logic ported from the newer `cli` version: find the smallest `div` whose
+/// text contains character markers ("# 111111-1"), split its text on those
+/// markers, then pull the game version, name and faction scores out of each
+/// chunk.
 pub fn scrape_characters(html: &str) -> Vec<CharacterInfo> {
     let document = Html::parse_document(html);
+    let div_selector = Selector::parse("div").unwrap();
 
-    let char_block_selector =
-        Selector::parse("div.tableBlock, div.section15, section, article, li, p, div")
-            .unwrap_or_else(|_| Selector::parse("div").unwrap());
-    let a_selector = Selector::parse("a").unwrap();
-
-    let mut characters: Vec<CharacterInfo> = Vec::new();
-
-    for element in document.select(&char_block_selector) {
-        let text: String = element.text().collect::<Vec<_>>().concat();
-        let trimmed = text.trim();
-
-        // A character block's combined text begins with "# 263598-"
-        if !trimmed.starts_with("# ") {
-            continue;
-        }
-        let first_line = trimmed.lines().next().unwrap_or("").trim();
-        if !first_line.starts_with("# ") {
-            continue;
-        }
-        // The id part should look like digits-digits (e.g. "263598-1")
-        let candidate_id = first_line.trim_start_matches("# ");
-        if !candidate_id.contains('-')
-            || !candidate_id
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_digit())
-                .unwrap_or(false)
-        {
-            continue;
-        }
-
-        // Skip large ancestors that contain several characters.
-        let rest_of_text = &trimmed[first_line.len()..];
-        if rest_of_text.contains("# ") && rest_of_text.trim_start().starts_with("# ") {
-            continue;
-        }
-        let hash_count = trimmed.match_indices("# ").count();
-        if hash_count > 1 {
-            continue;
-        }
-
-        let char_id = candidate_id.trim().to_string();
-
-        // Game version follows the ID on the next non-blank line.
-        let mut lines = trimmed.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
-        let _ = lines.next(); // skip the "# 263598-X" line
-        let game_version = lines.next().unwrap_or("").to_string();
-
-        // The name is inside an <a> tag, skipping navigation links.
-        let char_name = element
-            .select(&a_selector)
-            .map(|a| a.text().collect::<String>().trim().to_string())
-            .filter(|s| !s.is_empty())
-            .find(|s| s != "Edit" && s != "Show Sessions")
-            .unwrap_or_default();
-
-        if char_name.is_empty() {
-            continue;
-        }
-
-        // Faction lines look like "Dark Archive: 26", "Fame: 26", ...
-        let mut factions: Vec<(String, String)> = Vec::new();
-        for line in trimmed.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
-            if let Some(colon_pos) = line.rfind(':') {
-                let label = line[..colon_pos].trim().to_string();
-                let value = line[colon_pos + 1..].trim().to_string();
-                if !label.is_empty()
-                    && !value.is_empty()
-                    && value.chars().all(|c| c.is_ascii_digit())
-                    && !factions.iter().any(|(k, _)| k == &label)
-                {
-                    factions.push((label, value));
-                }
+    // Of all divs that mention a character marker, pick the one with the least
+    // text (inner divs are subsets of outer ones).
+    let mut best: Option<String> = None;
+    for div in document.select(&div_selector) {
+        let raw: String = div.text().collect::<Vec<_>>().join(" ");
+        let norm: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if count_character_tokens(&norm) >= 1 {
+            match &best {
+                None => best = Some(norm),
+                Some(prev) if norm.len() < prev.len() => best = Some(norm),
+                _ => {}
             }
         }
+    }
 
-        characters.push(CharacterInfo {
-            id: char_id,
+    let container_text = match best {
+        Some(t) => t,
+        None => return Vec::new(),
+    };
+
+    // Split the text block on "# NNNNNN-N" boundaries.
+    let words: Vec<&str> = container_text.split_whitespace().collect();
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] == "#" && i + 1 < words.len() && is_char_id(words[i + 1]) {
+            if !current.is_empty() {
+                chunks.push(current.join(" "));
+            }
+            current = vec![words[i], words[i + 1]];
+            i += 2;
+        } else {
+            current.push(words[i]);
+            i += 1;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current.join(" "));
+    }
+
+    // Parse each chunk into a CharacterInfo.
+    let mut records: Vec<CharacterInfo> = Vec::new();
+    for chunk in &chunks {
+        let words: Vec<&str> = chunk.split_whitespace().collect();
+
+        // First two words must be "#" and "NNNNNN-N"
+        if words.len() < 2 || words[0] != "#" || !is_char_id(words[1]) {
+            continue;
+        }
+        let number = words[1].to_string();
+
+        let game_version = extract_game_version(chunk);
+        if game_version.is_empty() {
+            continue;
+        }
+
+        let name = extract_name(chunk, &game_version);
+        if name.is_empty() {
+            continue;
+        }
+
+        let factions = extract_factions(chunk);
+
+        records.push(CharacterInfo {
+            number,
             game_version,
-            name: char_name,
+            name,
             factions,
         });
     }
 
-    characters
+    records
+}
+
+/// True if the token looks like "263598-1" or "263598-2001".
+fn is_char_id(s: &str) -> bool {
+    let mut parts = s.splitn(2, '-');
+    let left = parts.next().unwrap_or("");
+    let right = parts.next().unwrap_or("");
+    !left.is_empty()
+        && !right.is_empty()
+        && left.chars().all(|c| c.is_ascii_digit())
+        && right.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Counts how many "# NNNNNN-NNN" markers appear in the text.
+fn count_character_tokens(text: &str) -> usize {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (0..words.len().saturating_sub(1))
+        .filter(|&i| words[i] == "#" && is_char_id(words[i + 1]))
+        .count()
+}
+
+/// Extract the character name from a chunk.
+/// The chunk looks like:
+///   "# 111111-1 PFS(1ed) Bobby Coltrane Dark Archive: 26 Fame: 26 Edit Show Sessions ..."
+/// We want "Bobby Coltrane".
+fn extract_name(chunk: &str, game_version: &str) -> String {
+    // Words that end the name.
+    let stop_words = [
+        "Edit",
+        "Show",
+        "Register",
+        "AUC.register",
+        "Fame:",
+        "Total",
+        "Deleted",
+    ];
+    // First word of the known faction names.
+    let faction_starts = [
+        "Envoy's",
+        "Grand",
+        "Horizon",
+        "Radiant",
+        "Verdant",
+        "Vigilant",
+        "Dark",
+        "Silver",
+        "Acquisitives",
+        "Dataphiles",
+        "Exo-Guardians",
+        "Second",
+        "Wayfinders",
+        "Manifold",
+    ];
+
+    let words: Vec<&str> = chunk.split_whitespace().collect();
+
+    // Find where the game version token sits, then collect words after it.
+    let version_words: Vec<&str> = game_version.split_whitespace().collect();
+    let version_start = words
+        .windows(version_words.len())
+        .position(|w| w == version_words.as_slice());
+    let name_start = match version_start {
+        Some(pos) => pos + version_words.len(),
+        None => return String::new(),
+    };
+
+    let mut name_words: Vec<&str> = Vec::new();
+    for &word in &words[name_start..] {
+        if stop_words.iter().any(|s| word.starts_with(s)) {
+            break;
+        }
+        if faction_starts.iter().any(|s| word.starts_with(s)) {
+            break;
+        }
+        name_words.push(word);
+    }
+
+    name_words.join(" ")
+}
+
+/// Extract the game version token from a block of text:
+/// "PFS(1ed)", "PFS(2ed)", "SFS", ...
+fn extract_game_version(text: &str) -> String {
+    // Order matters: longer/more-specific tokens first.
+    let tokens = [
+        "PFS(2ed)",
+        "PFS(2nd)",
+        "PFS (2nd)",
+        "PFS(1ed)",
+        "PFS(1st)",
+        "PFS (1st)",
+        "SFS2",
+        "SFS",
+        "ACS",
+    ];
+    for token in &tokens {
+        if text.contains(token) {
+            return token.to_string();
+        }
+    }
+    // Fallback: first word that starts with a known prefix.
+    for word in text.split_whitespace() {
+        let w = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '(' && c != ')');
+        if w.starts_with("PFS") || w.starts_with("SFS") || w.starts_with("ACS") {
+            return w.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Extract faction name/value pairs (including Fame / Total Reputation).
+fn extract_factions(text: &str) -> Vec<(String, String)> {
+    let mut factions: Vec<(String, String)> = Vec::new();
+
+    // Known faction names and scoring labels
+    let faction_keys = [
+        "Envoy's Alliance",
+        "Grand Archive",
+        "Horizon Hunters",
+        "Radiant Oath",
+        "Verdant Wheel",
+        "Vigilant Seal",
+        "Dark Archive",
+        "Silver Crusade",
+        "Grand Lodge",
+        "Acquisitives",
+        "Dataphiles",
+        "Exo-Guardians",
+        "Second Seekers",
+        "Wayfinders",
+        "Manifold Host",
+        "Fame",
+        "Total Reputation",
+    ];
+
+    // Collapse whitespace so multi-line values read as one line.
+    let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for key in &faction_keys {
+        // Match "KeyName: VALUE" where VALUE is an integer
+        let pattern = format!("{}: ", key);
+        if let Some(pos) = normalized.find(&pattern) {
+            let after = &normalized[pos + pattern.len()..];
+            let value: String = after
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !value.is_empty() {
+                factions.push((key.to_string(), value));
+            }
+        }
+    }
+
+    factions
+}
+
+/// Column positions in a sessions row.
+const PLAYER_COL: usize = 7;
+const CHARACTER_COL: usize = 8;
+
+/// Some rows (the GM rows with "Show Seats") only have a bare player number.
+/// Where the Character column names one of our characters, replace the bare
+/// number with that character's full ID (e.g. "111111" -> "111111-1").
+pub fn fill_in_player_ids(rows: &mut [Vec<String>], characters: &[CharacterInfo]) {
+    let name_to_id: std::collections::HashMap<String, String> = characters
+        .iter()
+        .map(|c| (c.name.to_lowercase(), c.number.clone()))
+        .collect();
+
+    for row in rows.iter_mut() {
+        let needs_fix = row
+            .get(PLAYER_COL)
+            .map(|p| !p.trim().is_empty() && !p.contains('-'))
+            .unwrap_or(false);
+        if !needs_fix {
+            continue;
+        }
+
+        let key = row
+            .get(CHARACTER_COL)
+            .map(|n| n.trim().to_lowercase())
+            .unwrap_or_default();
+        if let Some(full_id) = name_to_id.get(&key) {
+            row[PLAYER_COL] = full_id.clone();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -425,31 +598,17 @@ mod tests {
         assert_eq!(find_sessions_url("<a href='/home'>Home</a>"), None);
     }
 
-    // Made-up page in the shape described on `scrape_characters`.
-    const FAKE_PAGE: &str = r#"
-        <html><body>
-        <div id="chars">
-          <div class="c">
-            # 111111-1
-            PFS(2ed)
-            <a href="/x">Test Hero</a> <a href="/e">Edit</a>
-            Dark Archive: 26
-            Fame: 26
-          </div>
-          <div class="c">
-            # 111111-2
-            SFS2
-            <a href="/y">Second Hero</a>
-            Fame: 3
-          </div>
-        </div>
-        </body></html>"#;
+    // Made-up roster text in the shape the site produces.
+    const FAKE_PAGE: &str = r#"<html><body><div>My Characters
+        # 111111-1 PFS(2ed) Test Hero Dark Archive: 26 Fame: 26 Edit Show Sessions
+        # 111111-2 SFS2 Zed Hero Fame: 3 Edit Show Sessions
+        </div></body></html>"#;
 
     #[test]
     fn finds_each_character_once() {
         let chars = scrape_characters(FAKE_PAGE);
         assert_eq!(chars.len(), 2);
-        assert_eq!(chars[0].id, "111111-1");
+        assert_eq!(chars[0].number, "111111-1");
         assert_eq!(chars[0].game_version, "PFS(2ed)");
         assert_eq!(chars[0].name, "Test Hero");
         assert_eq!(
@@ -459,11 +618,40 @@ mod tests {
                 ("Fame".to_string(), "26".to_string())
             ]
         );
-        assert_eq!(chars[1].name, "Second Hero");
+        assert_eq!(chars[1].number, "111111-2");
+        assert_eq!(chars[1].game_version, "SFS2");
+        assert_eq!(chars[1].name, "Zed Hero");
+        assert_eq!(
+            chars[1].factions,
+            vec![("Fame".to_string(), "3".to_string())]
+        );
     }
 
     #[test]
     fn no_characters_on_unrelated_page() {
         assert!(scrape_characters("<html><body><p>Hello</p></body></html>").is_empty());
+    }
+
+    fn session_row(player: &str, character: &str) -> Vec<String> {
+        let mut row = vec![String::new(); 12];
+        row[PLAYER_COL] = player.to_string();
+        row[CHARACTER_COL] = character.to_string();
+        row
+    }
+
+    #[test]
+    fn fills_in_bare_player_numbers_by_character_name() {
+        let chars = scrape_characters(FAKE_PAGE);
+        let mut rows = vec![
+            session_row("111111", "TEST hero"), // bare number, name matches (any case)
+            session_row("111111-2", "Zed Hero"), // already complete: untouched
+            session_row("222222", "Nobody"),    // unknown name: untouched
+            vec!["only".to_string(); 3],        // short row: must not panic
+        ];
+        fill_in_player_ids(&mut rows, &chars);
+        assert_eq!(rows[0][PLAYER_COL], "111111-1");
+        assert_eq!(rows[1][PLAYER_COL], "111111-2");
+        assert_eq!(rows[2][PLAYER_COL], "222222");
+        assert_eq!(rows[3], vec!["only".to_string(); 3]);
     }
 }
