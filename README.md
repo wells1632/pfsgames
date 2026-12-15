@@ -21,6 +21,10 @@ The older separate programs are still in `cli/` and `win/` for reference and can
 
 ## Updates
 - Merged the command-line and Windows versions into a single program with a GUI mode and a text mode.
+- Dates are now written as `yyyy-mm-dd` in CSV (sorts correctly) and as real Excel dates in .xlsx (still shown as `03-Oct-26`).
+- CSV files open correctly in Excel with accented names (UTF-8 marker added).
+- Window: Enter in the password box starts the run, Tab / Shift+Tab move between fields, and the file extension follows the chosen format.
+- A short pause between page requests keeps the load on the Paizo website low.
 - 12 October 2026:
     - Now will ask if you want to have CSV or XLS output
     - Cleaned up the output to eliminate blank lines and other artifacts

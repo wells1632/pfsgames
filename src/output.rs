@@ -1,7 +1,8 @@
 //! File writers: CSV and Excel (.xlsx).
 
+use crate::dates;
 use crate::scrape::{BoxError, CharacterInfo};
-use rust_xlsxwriter::{Color, Format, FormatBorder, Workbook};
+use rust_xlsxwriter::{Color, ExcelDateTime, Format, FormatBorder, Workbook};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -60,6 +61,8 @@ pub fn write(
 fn write_csv(headers: &[&str], rows: &[Vec<String>], path: &str) -> Result<(), BoxError> {
     let file = File::create(path)?;
     let mut writer = BufWriter::new(file);
+    // UTF-8 byte-order mark: without it Excel misreads accented characters.
+    writer.write_all(&[0xEF, 0xBB, 0xBF])?;
 
     let csv_header: Vec<String> = headers.iter().map(|h| format!("\"{}\"", h)).collect();
     writeln!(writer, "{}", csv_header.join(","))?;
@@ -91,6 +94,9 @@ fn write_xlsx(
         .set_background_color(Color::RGB(0x1F497D))
         .set_border_bottom(FormatBorder::Thin);
 
+    // Dates are written as real Excel dates, shown like 2026-10-03.
+    let date_format = Format::new().set_num_format("dd-mmm-yy");
+
     // ---- Sheet 1: Sessions ----
     let sheet = workbook.add_worksheet();
     sheet.set_name("Sessions")?;
@@ -105,6 +111,17 @@ fn write_xlsx(
     for (row_idx, row) in rows.iter().enumerate() {
         let xlsx_row = (row_idx + 1) as u32;
         for (col_idx, cell) in row.iter().enumerate() {
+            // Column 0 is the date: write a real date cell when it parses.
+            let iso_date = if col_idx == 0 {
+                dates::parse_iso(cell)
+            } else {
+                None
+            };
+            if let Some((y, m, d)) = iso_date {
+                let date = ExcelDateTime::from_ymd(y, m, d)?;
+                sheet.write_with_format(xlsx_row, 0, &date, &date_format)?;
+                continue;
+            }
             sheet.write(xlsx_row, col_idx as u16, cell.as_str())?;
         }
     }
@@ -185,7 +202,7 @@ mod tests {
     use super::*;
 
     fn sample() -> (Vec<Vec<String>>, Vec<CharacterInfo>) {
-        let rows = vec![vec!["03-Oct-26".to_string(), "Say \"hi\", GM".to_string()]];
+        let rows = vec![vec!["2026-10-03".to_string(), "Say \"hi\", GM".to_string()]];
         let chars = vec![CharacterInfo {
             number: "111111-1".into(),
             game_version: "PFS(2ed)".into(),
@@ -208,10 +225,16 @@ mod tests {
         let path = std::env::temp_dir().join("pfsgames_test.csv");
         let p = path.to_str().unwrap();
         write(OutputFormat::Csv, p, &["Date", "GM"], &rows, &chars).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            &bytes[..3],
+            &[0xEF, 0xBB, 0xBF],
+            "Excel needs a UTF-8 marker"
+        );
+        let text = String::from_utf8(bytes[3..].to_vec()).unwrap();
         assert_eq!(
             text,
-            "\"Date\",\"GM\"\n\"03-Oct-26\",\"Say \"\"hi\"\", GM\"\n"
+            "\"Date\",\"GM\"\n\"2026-10-03\",\"Say \"\"hi\"\", GM\"\n"
         );
         let _ = std::fs::remove_file(path);
     }

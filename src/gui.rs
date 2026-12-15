@@ -20,13 +20,6 @@ pub enum Update {
     Finished(Result<(), String>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum FocusedField {
-    Email,
-    Password,
-    None,
-}
-
 struct ScraperGui {
     email_input: String,
     password_input: String,
@@ -37,7 +30,7 @@ struct ScraperGui {
     run_id: u64,
     /// Holds the worker's receiver until the subscription picks it up.
     feed: Arc<Mutex<Option<UnboundedReceiver<Update>>>>,
-    focused_field: FocusedField,
+
     output_path: String,
 }
 
@@ -48,10 +41,29 @@ enum Message {
     FormatChanged(OutputFormat),
     StartScraping,
     Update(Update),
-    TabPressed,
+    FocusNext,
+    FocusPrevious,
     ChooseOutputPath,
     OutputPathChosen(Option<String>),
     OutputPathChanged(String),
+}
+
+/// If `path` ends in .csv or .xlsx, swap that for the extension of `format`.
+/// Other paths (and the empty path) are left alone.
+fn path_with_format(path: &str, format: OutputFormat) -> String {
+    let p = std::path::Path::new(path);
+    let is_known = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("xlsx"))
+        .unwrap_or(false);
+    if is_known {
+        p.with_extension(format.extension())
+            .to_string_lossy()
+            .to_string()
+    } else {
+        path.to_string()
+    }
 }
 
 /// State of the subscription that relays worker messages into the window.
@@ -97,7 +109,7 @@ impl ScraperGui {
             is_working: false,
             run_id: 0,
             feed: Arc::new(Mutex::new(None)),
-            focused_field: FocusedField::None,
+
             output_path,
         }
     }
@@ -123,7 +135,11 @@ impl Application for ScraperGui {
         match message {
             Message::EmailChanged(s) => self.email_input = s,
             Message::PasswordChanged(s) => self.password_input = s,
-            Message::FormatChanged(f) => self.format = f,
+            Message::FormatChanged(f) => {
+                self.format = f;
+                // Keep the file extension in step with the chosen format.
+                self.output_path = path_with_format(&self.output_path, f);
+            }
             Message::StartScraping => {
                 if self.is_working {
                     return Command::none();
@@ -174,16 +190,8 @@ impl Application for ScraperGui {
                 }
             }
 
-            Message::TabPressed => {
-                self.focused_field = match self.focused_field {
-                    FocusedField::Email => FocusedField::Password,
-                    _ => FocusedField::Email,
-                };
-                return match self.focused_field {
-                    FocusedField::Password => text_input::focus(text_input::Id::new("password")),
-                    _ => text_input::focus(text_input::Id::new("email")),
-                };
-            }
+            Message::FocusNext => return iced::widget::focus_next(),
+            Message::FocusPrevious => return iced::widget::focus_previous(),
 
             Message::ChooseOutputPath => {
                 let extension = self.format.extension();
@@ -217,12 +225,13 @@ impl Application for ScraperGui {
             TextInput::<'_, Message, Theme, iced::Renderer>::new("Email", &self.email_input)
                 .id(text_input::Id::new("email"))
                 .on_input(Message::EmailChanged)
-                .on_submit(Message::TabPressed)
+                .on_submit(Message::FocusNext)
                 .padding(10);
         let password_input: TextInput<'_, Message, Theme, iced::Renderer> =
             TextInput::new("Password", &self.password_input)
                 .id(text_input::Id::new("password"))
                 .on_input(Message::PasswordChanged)
+                .on_submit(Message::StartScraping)
                 .padding(10)
                 .secure(true);
 
@@ -269,10 +278,15 @@ impl Application for ScraperGui {
         let keys = event::listen_with(|event, _status| {
             if let Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(Named::Tab),
+                modifiers,
                 ..
             }) = event
             {
-                Some(Message::TabPressed)
+                Some(if modifiers.shift() {
+                    Message::FocusPrevious
+                } else {
+                    Message::FocusNext
+                })
             } else {
                 None
             }
@@ -297,6 +311,20 @@ pub fn run(format: Option<OutputFormat>, output: Option<String>) -> Result<(), S
 mod tests {
     use super::*;
     use iced::futures::executor::block_on;
+
+    #[test]
+    fn extension_follows_the_chosen_format() {
+        assert_eq!(
+            path_with_format(r"C:\data\my.csv", OutputFormat::Xlsx),
+            r"C:\data\my.xlsx"
+        );
+        assert_eq!(path_with_format("a.XLSX", OutputFormat::Csv), "a.csv");
+        assert_eq!(
+            path_with_format("notes.txt", OutputFormat::Xlsx),
+            "notes.txt"
+        );
+        assert_eq!(path_with_format("", OutputFormat::Xlsx), "");
+    }
 
     fn text_of(m: &Message) -> String {
         match m {

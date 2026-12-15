@@ -17,6 +17,9 @@ const FALLBACK_LOGIN_TOKEN: &str = "v5748dmtz07mo";
 /// Safety net: never follow more than this many pages of sessions.
 const MAX_PAGES: u32 = 500;
 
+/// Pause between page requests, to go easy on the website.
+const PAGE_DELAY_MS: u64 = 500;
+
 pub const HEADERS: [&str; 12] = [
     "Date",
     "GM",
@@ -136,12 +139,16 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
     let link_selector = Selector::parse("a").unwrap();
 
     let mut all_rows: Vec<Vec<String>> = Vec::new();
+    let today = chrono::Local::now().date_naive();
     let mut seen_urls: HashSet<String> = HashSet::new();
     seen_urls.insert(sessions_url.clone());
     let mut current_url = sessions_url;
     let mut page = 1;
 
     loop {
+        if page > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(PAGE_DELAY_MS));
+        }
         log(format!("Fetching page {}...", page));
         let body = client.get(&current_url).send()?.text()?;
         requests += 1;
@@ -204,7 +211,13 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
             let cells: Vec<String> = cells
                 .into_iter()
                 .enumerate()
-                .map(|(i, val)| if i == 0 { normalize_date(&val) } else { val })
+                .map(|(i, val)| {
+                    if i == 0 {
+                        normalize_date(&val, today)
+                    } else {
+                        val
+                    }
+                })
                 .collect();
 
             all_rows.push(cells);
