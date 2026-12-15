@@ -7,6 +7,8 @@ sessions.csv
 sessions.xlsx
 my-sessions.*
 debug_*.html
+# Sanitized snapshots are best-effort; commit one deliberately, not by accident
+pfs-snapshots/
 
 
 # Added by cargo

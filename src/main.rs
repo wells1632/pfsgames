@@ -8,6 +8,7 @@ mod dates;
 mod gui;
 mod job;
 mod output;
+mod sanitize;
 mod scrape;
 mod tui;
 
@@ -23,6 +24,8 @@ struct Args {
     mode: Option<Mode>,
     format: Option<OutputFormat>,
     output: Option<String>,
+    save_pages: Option<String>,
+    sanitize: Option<String>,
 }
 
 const HELP: &str = "\
@@ -38,6 +41,10 @@ MODE:
 OPTIONS:
     --format <csv|xlsx>   Output format (skips the format prompt)
     -o, --output <path>   Output file (default in text mode: sessions.<ext>)
+    --save-pages <dir>    Also save SANITIZED copies of every page received into <dir>
+                          (names, IDs, e-mails, tokens and dates are scrambled)
+    --sanitize <file>     Make an already-saved page safe to share: writes
+                          <file>.sanitized.html next to it, then exits
     -h, --help            Show this help
     -V, --version         Show the version
 
@@ -50,6 +57,8 @@ fn parse_args() -> Result<Args, String> {
         mode: None,
         format: None,
         output: None,
+        save_pages: None,
+        sanitize: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -65,6 +74,12 @@ fn parse_args() -> Result<Args, String> {
             }
             "-o" | "--output" => {
                 args.output = Some(it.next().ok_or("--output needs a file path")?);
+            }
+            "--save-pages" => {
+                args.save_pages = Some(it.next().ok_or("--save-pages needs a folder")?);
+            }
+            "--sanitize" => {
+                args.sanitize = Some(it.next().ok_or("--sanitize needs a file")?);
             }
             "-h" | "--help" => {
                 print!("{}", HELP);
@@ -103,6 +118,20 @@ fn main() {
         }
     };
 
+    if let Some(file) = &args.sanitize {
+        match sanitize::sanitize_file(file) {
+            Ok(out) => {
+                println!("Wrote {}", out.display());
+                println!("Best effort only: skim it before sharing.");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Could not sanitize '{}': {}", file, e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     let default_mode = if cfg!(feature = "gui") {
         Mode::Gui
     } else {
@@ -121,6 +150,7 @@ fn main() {
             let code = tui::run(tui::Options {
                 format: args.format,
                 output: args.output,
+                save_pages: args.save_pages,
             });
             std::process::exit(code);
         }
@@ -129,7 +159,7 @@ fn main() {
             {
                 #[cfg(windows)]
                 hide_console_if_ours();
-                if let Err(e) = gui::run(args.format, args.output) {
+                if let Err(e) = gui::run(args.format, args.output, args.save_pages) {
                     eprintln!("Could not start the window: {}", e);
                     std::process::exit(1);
                 }

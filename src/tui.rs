@@ -10,6 +10,8 @@ use std::io::{self, Write};
 pub struct Options {
     pub format: Option<OutputFormat>,
     pub output: Option<String>,
+    /// Folder for sanitized copies of the pages received (optional).
+    pub save_pages: Option<String>,
 }
 
 /// Runs text mode and returns the process exit code.
@@ -50,7 +52,12 @@ fn run_inner(opts: Options) -> Result<(), BoxError> {
         .output
         .unwrap_or_else(|| format!("sessions.{}", format.extension()));
 
-    job::execute(&email, &password, format, &path, &mut |msg| {
-        println!("{}", msg)
-    })
+    job::execute(
+        &email,
+        &password,
+        format,
+        &path,
+        opts.save_pages.as_deref(),
+        &mut |msg| println!("{}", msg),
+    )
 }

@@ -3,6 +3,7 @@
 //! progress through a `log` callback and returns data (or an error).
 
 use crate::dates::normalize_date;
+use crate::sanitize::Snapshots;
 use reqwest::blocking::Client;
 use scraper::{Html, Selector};
 use std::collections::HashSet;
@@ -54,8 +55,22 @@ pub struct Outcome {
     pub requests: u32,
 }
 
+/// Save a sanitized copy of a received page, if snapshots are switched on.
+fn snap(snaps: &mut Option<&mut Snapshots>, label: &str, html: &str, log: &mut dyn FnMut(String)) {
+    if let Some(s) = snaps.as_mut()
+        && let Err(e) = s.save(label, html)
+    {
+        log(format!("Could not save snapshot '{}': {}", label, e));
+    }
+}
+
 /// Log in, scrape the character roster and every page of sessions.
-pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<Outcome, BoxError> {
+pub fn run(
+    email: &str,
+    password: &str,
+    mut snaps: Option<&mut Snapshots>,
+    log: &mut dyn FnMut(String),
+) -> Result<Outcome, BoxError> {
     let client = Client::builder()
         .cookie_store(true)
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -74,6 +89,7 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
 
     // The sign-in form carries a hidden "o" field; send whatever the site
     // currently gives us, falling back to the last known value.
+    snap(&mut snaps, "login", &login_page, log);
     let login_token = hidden_field(&login_page, "o");
     if login_token.is_none() {
         log("Note: the login page had no 'o' field; using the saved value.".to_string());
@@ -100,6 +116,7 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
     let landed_url = response.url().to_string();
     let body = response.text()?;
     log(format!("Landed on: {}", landed_url));
+    snap(&mut snaps, "landing", &body, log);
 
     // Still on the sign-in URL means the login was rejected.
     if landed_url.contains("signIn") {
@@ -151,6 +168,7 @@ pub fn run(email: &str, password: &str, log: &mut dyn FnMut(String)) -> Result<O
         }
         log(format!("Fetching page {}...", page));
         let body = client.get(&current_url).send()?.text()?;
+        snap(&mut snaps, &format!("sessions_p{}", page), &body, log);
         requests += 1;
 
         let document = Html::parse_document(&body);

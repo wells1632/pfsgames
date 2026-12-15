@@ -32,6 +32,8 @@ struct ScraperGui {
     feed: Arc<Mutex<Option<UnboundedReceiver<Update>>>>,
 
     output_path: String,
+    /// Folder for sanitized page snapshots (optional).
+    save_pages: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +102,7 @@ fn stopped() -> Message {
 }
 
 impl ScraperGui {
-    fn blank(format: OutputFormat, output_path: String) -> Self {
+    fn blank(format: OutputFormat, output_path: String, save_pages: Option<String>) -> Self {
         Self {
             email_input: String::new(),
             password_input: String::new(),
@@ -111,20 +113,21 @@ impl ScraperGui {
             feed: Arc::new(Mutex::new(None)),
 
             output_path,
+            save_pages,
         }
     }
 }
 
 impl Application for ScraperGui {
     type Executor = executor::Default;
-    type Flags = (Option<OutputFormat>, Option<String>);
+    type Flags = (Option<OutputFormat>, Option<String>, Option<String>);
     type Message = Message;
     type Theme = Theme;
 
     fn new(flags: Self::Flags) -> (Self, Command<Self::Message>) {
         let format = flags.0.unwrap_or(OutputFormat::Csv);
         let path = flags.1.unwrap_or_default();
-        (Self::blank(format, path), Command::none())
+        (Self::blank(format, path, flags.2), Command::none())
     }
 
     fn title(&self) -> String {
@@ -163,12 +166,14 @@ impl Application for ScraperGui {
                 let pass = self.password_input.clone();
                 let fmt = self.format;
                 let path = self.output_path.clone();
+                let snaps = self.save_pages.clone();
 
                 thread::spawn(move || {
                     let log_tx = tx.clone();
-                    let result = job::execute(&email, &pass, fmt, &path, &mut |msg| {
-                        let _ = log_tx.unbounded_send(Update::Log(msg));
-                    });
+                    let result =
+                        job::execute(&email, &pass, fmt, &path, snaps.as_deref(), &mut |msg| {
+                            let _ = log_tx.unbounded_send(Update::Log(msg));
+                        });
                     let _ = tx.unbounded_send(Update::Finished(result.map_err(|e| e.to_string())));
                 });
             }
@@ -303,8 +308,12 @@ impl Application for ScraperGui {
 }
 
 /// Open the window. `format` / `output` pre-fill the form if given.
-pub fn run(format: Option<OutputFormat>, output: Option<String>) -> Result<(), String> {
-    ScraperGui::run(Settings::with_flags((format, output))).map_err(|e| e.to_string())
+pub fn run(
+    format: Option<OutputFormat>,
+    output: Option<String>,
+    save_pages: Option<String>,
+) -> Result<(), String> {
+    ScraperGui::run(Settings::with_flags((format, output, save_pages))).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
