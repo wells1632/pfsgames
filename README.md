@@ -4,6 +4,12 @@ that website, then navigates to the Organized Play section of the site and downl
 
 This should be useful for those that want to pull their data and organize it in an offline and more usable environment.
 
+This is an unofficial tool, not affiliated with Paizo. It is meant for downloading **your own** account's data.
+
+## Requirements
+- A current stable [Rust toolchain](https://rustup.rs) (the project uses Rust edition 2024, so 1.85 or newer; developed on 1.99).
+- Windows is the main target. The text mode should work elsewhere, but only Windows is tested.
+
 ## Running it
 One program, two modes:
 
@@ -14,8 +20,39 @@ cargo run --release -- --format xlsx -o my-sessions.xlsx   # terminal, skipping 
 cargo run --release --no-default-features -- --tui         # smaller build with no GUI
 ```
 
+`cargo build --release` produces `target\release\pfsgames.exe`, which you can copy anywhere and run directly. Double-clicking it opens the window; run it from a terminal with `--help` to see all options.
+
 Your password is never taken on the command line; you are always prompted for it.
-The Excel (.xlsx) output has a second "Characters" sheet; CSV contains sessions only.
+
+## What it creates
+| File | When | Contents |
+|---|---|---|
+| `sessions.csv` (or the path you choose) | CSV output | One row per game session. |
+| `sessions.xlsx` (or the path you choose) | Excel output | A **Sessions** sheet, plus a **Characters** sheet with one row per character and one numeric column per faction (Fame and Total Reputation first). |
+| `debug_post_login.html`, `debug_page_N.html` | Only if something goes wrong | The page the program could not understand, saved to help with diagnosing. |
+
+In the Sessions data, GM rows that only show a bare player number get the full character ID filled in when the character name matches one of your characters.
+
+## Privacy and safety
+- Your email and password are sent **only to paizo.com**, to log in. They are not saved anywhere by this program.
+- The output files and the `debug_*.html` pages contain **your real account data** (name, player and character IDs, game history). Do not share or commit them. The repository's `.gitignore` already excludes the usual names.
+- The program pauses briefly between page requests to keep the load on the Paizo website low.
+
+## Development
+```powershell
+cargo test                                  # unit tests
+cargo fmt --check                           # formatting
+cargo clippy --all-targets -- -D warnings   # lints
+```
+GitHub runs these same checks on every push (`.github/workflows/ci.yml`).
+
+Source layout (`src/`):
+- `main.rs` — command-line options and choosing GUI or text mode
+- `scrape.rs` — logging in, reading sessions and characters
+- `output.rs` — CSV and Excel writers
+- `dates.rs` — date cleanup
+- `job.rs` — one full run, shared by both modes
+- `tui.rs` / `gui.rs` — the text mode and the window
 
 The older separate programs are still in `cli/` and `win/` for reference and can be removed once the merged one is trusted.
 
@@ -25,6 +62,7 @@ The older separate programs are still in `cli/` and `win/` for reference and can
 - CSV files open correctly in Excel with accented names (UTF-8 marker added).
 - Window: Enter in the password box starts the run, Tab / Shift+Tab move between fields, and the file extension follows the chosen format.
 - A short pause between page requests keeps the load on the Paizo website low.
+- Added automatic checks (formatting, lints, tests) on GitHub.
 - 12 October 2026:
     - Now will ask if you want to have CSV or XLS output
     - Cleaned up the output to eliminate blank lines and other artifacts

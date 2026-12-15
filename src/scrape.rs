@@ -394,7 +394,7 @@ pub fn scrape_characters(html: &str) -> Vec<CharacterInfo> {
     records
 }
 
-/// True if the token looks like "263598-1" or "263598-2001".
+/// True if the token looks like "111111-1" or "111111-2001".
 fn is_char_id(s: &str) -> bool {
     let mut parts = s.splitn(2, '-');
     let left = parts.next().unwrap_or("");
@@ -415,8 +415,8 @@ fn count_character_tokens(text: &str) -> usize {
 
 /// Extract the character name from a chunk.
 /// The chunk looks like:
-///   "# 111111-1 PFS(1ed) Bobby Coltrane Dark Archive: 26 Fame: 26 Edit Show Sessions ..."
-/// We want "Bobby Coltrane".
+///   "# 111111-1 PFS(1ed) Test Hero Dark Archive: 26 Fame: 26 Edit Show Sessions ..."
+/// We want "Test Hero".
 fn extract_name(chunk: &str, game_version: &str) -> String {
     // Words that end the name.
     let stop_words = [

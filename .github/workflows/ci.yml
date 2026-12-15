@@ -1,0 +1,36 @@
+name: CI
+
+# Runs the same checks you can run locally:
+#   cargo fmt --check, cargo clippy -- -D warnings, cargo test
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    # Windows, because that is the platform the program is built for.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the latest stable Rust
+        run: rustup update stable --no-self-update
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Lints (warnings are errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+
+      - name: Text-only build (no GUI)
+        run: cargo build --no-default-features
