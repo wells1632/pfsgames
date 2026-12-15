@@ -1,0 +1,24 @@
+[package]
+name = "pfsgames"
+version = "0.2.0"
+edition = "2024"
+description = "Download your Paizo Organized Play session history to CSV or Excel (GUI or text mode)"
+
+[features]
+# The window (GUI) is optional: build with `--no-default-features` for a
+# smaller text-only program.
+default = ["gui"]
+gui = ["dep:iced", "dep:rfd"]
+
+[dependencies]
+reqwest = { version = "0.12", features = ["cookies", "blocking"] }
+scraper = "0.19"
+chrono = "0.4"
+rust_xlsxwriter = "0.87"
+rpassword = "7"
+iced = { version = "0.12", optional = true }
+rfd = { version = "0.14", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Used only to hide the console window when the GUI is started by double-click.
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
